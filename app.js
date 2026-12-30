@@ -12,9 +12,14 @@ const guardar = (clave, valor) => {
 
 const config = {
   equipos: [{ nombre: "", jugadores: "" }, { nombre: "", jugadores: "" }],
-  tarjetas: 40, segundos: 30, banco: "todas", propiasSiempre: true, descarte: false,
+  tarjetas: 40, segundos: 30, banco: "completar", descarte: false,
   ...leer("config", {}),
 };
+// Antes esto era «Todas» más un interruptor aparte
+if ("propiasSiempre" in config) {
+  if (config.banco === "todas" && config.propiasSiempre) config.banco = "completar";
+  delete config.propiasSiempre;
+}
 let propias = leer("propias", []);
 let ocultas = leer("ocultas", []);
 let partida = leer("partida", null);
@@ -30,6 +35,13 @@ function banco() {
   if (config.banco === "pdf") return pdf;
   if (config.banco === "propias") return mias;
   return [...pdf, ...mias];
+}
+
+// En «Mías + PDF» las propias van primero y el PDF completa lo que falte
+function misPrioritarias(disponibles) {
+  if (config.banco !== "completar") return [];
+  const mias = new Set(propias);
+  return disponibles.filter((p) => mias.has(p));
 }
 
 // ---------- Utilidades de interfaz ----------
@@ -270,6 +282,15 @@ function configurar() {
   const opcion = (accion, valor, texto, actual) =>
     `<button data-a="${accion}" data-v="${valor}" aria-pressed="${String(valor) === String(actual)}">${texto}</button>`;
   const y = scrollY;
+  const mias = misPrioritarias(banco()).length;
+  const detalle = {
+    completar: !mias ? "No tienes palabras propias activas: saldrán todas del PDF."
+      : mias >= n + extra ? `Tienes ${mias} palabras propias: saldrán solo tuyas, elegidas al azar.`
+      : `Entran tus ${mias} y el resto, ${n + extra - mias}, se completa con el PDF.`,
+    todas: "Las tuyas y las del PDF mezcladas, todas con la misma probabilidad.",
+    pdf: "Solo las tarjetas del PDF.",
+    propias: "Solo las que has añadido tú.",
+  }[config.banco];
 
   pintar(`
     <div class="fila cabecera"><h1>Nueva partida</h1><button data-a="volver">Volver</button></div>
@@ -301,12 +322,10 @@ function configurar() {
     </div>
     <div class="panel">
       <h2>Palabras</h2>
-      <div class="opciones">
-        ${opcion("banco", "todas", "Todas", config.banco)}${opcion("banco", "pdf", "Solo PDF", config.banco)}${opcion("banco", "propias", "Solo mías", config.banco)}
+      <div class="opciones dos">
+        ${opcion("banco", "completar", "Mías + PDF", config.banco)}${opcion("banco", "todas", "Todas al azar", config.banco)}${opcion("banco", "pdf", "Solo PDF", config.banco)}${opcion("banco", "propias", "Solo mías", config.banco)}
       </div>
-      <p class="suave" style="margin-top:10px">${disponibles} disponibles.</p>
-      ${config.banco === "todas" && propias.length ? `
-        <label class="interruptor"><span>Mis palabras entran siempre</span><input type="checkbox" id="propiasSiempre" ${config.propiasSiempre ? "checked" : ""}></label>` : ""}
+      <p class="suave" style="margin-top:10px">${suficientes ? detalle : ""} Hay ${disponibles} disponibles.</p>
       <label class="interruptor"><span>Descarte inicial<br><span class="suave">Cada jugador ve sus tarjetas y quita dos</span></span><input type="checkbox" id="descarte" ${config.descarte ? "checked" : ""}></label>
     </div>
     ${suficientes ? "" : `<p class="aviso">Hacen falta al menos ${MIN_TARJETAS + extra} palabras. Añade más o cambia la selección.</p>`}
@@ -329,9 +348,7 @@ function configurar() {
   for (const el of $app.querySelectorAll("input[type=text]")) {
     el.addEventListener("input", () => { config.equipos[el.dataset.e][el.dataset.c] = el.value; guardarConfig(); });
   }
-  for (const id of ["propiasSiempre", "descarte"]) {
-    document.getElementById(id)?.addEventListener("change", (e) => { config[id] = e.target.checked; cambio(); });
-  }
+  document.getElementById("descarte").addEventListener("change", (e) => { config.descarte = e.target.checked; cambio(); });
 }
 
 function prepararMazo(n) {
@@ -343,7 +360,7 @@ function prepararMazo(n) {
   if (n < MIN_TARJETAS) return configurar();
 
   const elegidas = J.elegirPalabras(todas, n + extra, {
-    prioritarias: config.banco === "todas" && config.propiasSiempre ? propias.filter((p) => todas.includes(p)) : [],
+    prioritarias: misPrioritarias(todas),
     usadas: leer("usadas", []),
   });
   if (!config.descarte) return empezarPartida(elegidas);
@@ -475,7 +492,8 @@ function jugar() {
   // Desmarca la palabra visible para siempre y pone otra en su lugar
   function rechazar() {
     const usadas = leer("usadas", []);
-    const [nueva] = J.elegirPalabras(repuestos(), 1, { usadas });
+    const libres = repuestos();
+    const [nueva] = J.elegirPalabras(libres, 1, { prioritarias: misPrioritarias(libres), usadas });
     marcar(J.rechazar(partida, nueva), false);
     guardar("usadas", [...new Set([...usadas, nueva])]);
   }
